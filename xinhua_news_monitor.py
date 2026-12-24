@@ -61,6 +61,12 @@ CONFIG = {
     "pages": [
         "https://www.xinhuanet.com/",  # 新华网首页（按「习近平」过滤）
         {
+            "name": "新华网·习近平报道专集",
+            "url": "https://www.news.cn/politics/leaders/xijinping/index.htm",
+            "keywords": None,          # 专集本身就是习近平报道，全量提醒
+            "article_only": True,      # 只取文章页，排除栏目/导航
+        },
+        {
             "name": "国务院港澳事务办公室",
             "url": "https://www.hmo.gov.cn/",
             "keywords": None,          # 全量：该官网每篇新文章都提醒
@@ -168,6 +174,9 @@ def is_article_link(link):
     if re.search(r"/20\d{4}/t20\d{6}_\d+\.(shtml|htm|html)$", low):
         return True
     if re.search(r"/arti[a-z0-9]+\.(shtml|htm|html)$", low):
+        return True
+    # 新华网领导人专集：/20261223/<hash>/c.html
+    if re.search(r"/20\d{6}/[a-z0-9]+/c\.html$", low):
         return True
     return False
 
