@@ -90,9 +90,9 @@ CONFIG = {
     "keywords": [
         "习近平",
     ],
-    # 监测间隔（秒）：600 = 10 分钟（全天 7×24 统一节奏）
-    "check_interval_seconds": 600,
-    "night_interval_seconds": 600,
+    # 监测间隔（秒）：480 = 8 分钟（全天 7×24 统一节奏）
+    "check_interval_seconds": 480,
+    "night_interval_seconds": 480,
     # 全天 7×24 小时均为有效监测时段，每 10 分钟一次
     "active_start_hour": 0,
     "active_end_hour": 24,
