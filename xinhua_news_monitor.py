@@ -4,7 +4,7 @@
 ==================================================
 功能：7×24 小时定时抓取新华网首页 + 指定的公众号 RSS，一旦发现【新增/更新】内容，
       立刻通过【钉钉机器人】推送到手机。
-      - 节奏：白天 08:00–22:00 每 20 分钟一次；夜间 22:00–次日 08:00 每 1 小时一次
+      - 节奏：全天 7×24 小时每 10 分钟一次
       - 网页源：字符串按全局关键词（默认「习近平」）过滤；
                 字典可单独设 keywords=None（全量提醒）与 article_only=True（排除导航）
       - 公众号源：每个 RSS 可单独设关键词，不设则所有新文章都提醒
@@ -84,14 +84,12 @@ CONFIG = {
     "keywords": [
         "习近平",
     ],
-    # 白天监测间隔（秒）：1200 = 20 分钟
-    "check_interval_seconds": 1200,
-    # 夜间监测间隔（秒）：3600 = 1 小时
-    "night_interval_seconds": 3600,
-    # 白天时段（含起始、不含结束）：08:00:00 ~ 21:59:59 每 20 分钟一次
-    # 其余时间（22:00 ~ 次日 07:59）每 1 小时一次，全天 7×24 小时均监测
-    "active_start_hour": 8,
-    "active_end_hour": 22,
+    # 监测间隔（秒）：600 = 10 分钟（全天 7×24 统一节奏）
+    "check_interval_seconds": 600,
+    "night_interval_seconds": 600,
+    # 全天 7×24 小时均为有效监测时段，每 10 分钟一次
+    "active_start_hour": 0,
+    "active_end_hour": 24,
     # 首次运行时是否把当前已存在的新闻也推送一遍
     # False = 只建立基线不推送（推荐，避免启动瞬间刷屏）；True = 首次也推送
     "notify_on_first_run": False,
@@ -430,11 +428,13 @@ def main():
     start = CONFIG["active_start_hour"]
     end = CONFIG["active_end_hour"]
     day_min = CONFIG["check_interval_seconds"] // 60
-    night_hour = CONFIG["night_interval_seconds"] // 3600
-    schedule_desc = (
-        f"7×24 小时监测：白天 {start:02d}:00–{end:02d}:00 每 {day_min} 分钟一次，"
-        f"夜间每 {night_hour} 小时一次"
-    )
+    night_min = CONFIG["night_interval_seconds"] // 60
+    if day_min == night_min:
+        schedule_desc = f"7×24 小时全天每 {day_min} 分钟监测一次"
+    else:
+        schedule_desc = (
+            f"7×24 小时监测：白天每 {day_min} 分钟一次，夜间每 {night_min} 分钟一次"
+        )
 
     if loop_mode:
         print("新华网新闻监测脚本启动（常驻模式 - 钉钉推送版）")
