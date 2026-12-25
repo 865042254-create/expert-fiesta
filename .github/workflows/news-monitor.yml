@@ -1,11 +1,8 @@
 name: News Monitor
 
 on:
-  schedule:
-    # 全天 24 小时每 8 分钟触发一次，包含整点(:00)
-    # 触发时刻为每分钟的 00/08/16/24/32/40/48/56 分
-    - cron: '*/8 * * * *'
-  workflow_dispatch:  # 允许在 GitHub 网页手动点击运行，方便测试
+  # 由外部定时器 cron-job.org 每 8 分钟调用 GitHub API 触发，绕开 GitHub schedule 的整点延迟/跳过
+  workflow_dispatch:  # 外部定时器 & 网页手动点击 均通过此事件触发
 
 permissions:
   contents: write     # 允许把去重状态文件提交回仓库
