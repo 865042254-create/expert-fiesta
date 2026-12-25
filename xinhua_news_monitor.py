@@ -72,6 +72,12 @@ CONFIG = {
             "keywords": None,          # 全量：该官网每篇新文章都提醒
             "article_only": True,      # 只取文章页，排除栏目/导航
         },
+        {
+            "name": "中国政府网·头条",
+            "url": "https://www.gov.cn/toutiao/",
+            "keywords": None,          # 全量：头条栏目每篇新文章都提醒
+            "article_only": True,      # 只取文章页，排除栏目/导航
+        },
     ],
     # 要监测的公众号 RSS 地址（可填多个）
     # 微信公众号无公开列表页，需先用第三方服务转成 RSS 地址后填在这里
@@ -175,6 +181,9 @@ def is_article_link(link):
         return True
     # 新华网领导人专集：/20261223/<hash>/c.html
     if re.search(r"/20\d{6}/[a-z0-9]+/c\.html$", low):
+        return True
+    # 中国政府网：/yaowen/liebiao/202612/content_7089717.htm、/home/toutu/202612/content_xxx.htm
+    if re.search(r"/20\d{4}/content_\d+\.(shtml|htm|html)$", low):
         return True
     return False
 
