@@ -1,7 +1,10 @@
 name: News Monitor
 
 on:
-  # 由外部定时器 cron-job.org 每 8 分钟调用 GitHub API 触发，绕开 GitHub schedule 的整点延迟/跳过
+  schedule:
+    # 主仓库：全天每 5 分钟触发一次（分钟节点 00/05/10/.../55，含整点）
+    # 与 cron-job.org 外部定时器双重保障；状态去重确保不会重复推送钉钉
+    - cron: '*/5 * * * *'
   workflow_dispatch:  # 外部定时器 & 网页手动点击 均通过此事件触发
 
 permissions:
