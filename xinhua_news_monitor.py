@@ -295,61 +295,28 @@ def extract_rss_news(xml_text, keywords=None):
     return list(results.items())
 
 
-def fetch_baijiahao_news(uk, keywords=None, num=10, retries=3):
-    """读取百家号作者主页的动态文章接口，返回 [(标题, 链接), ...]。
-    关键：请求必须用移动端 UA 且不带 otherext / foe_id，否则触发百度 foe 风控。
-    """
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
-            "Mobile/15E148 Safari/604.1"
-        ),
-        "Referer": "https://author.baidu.com/home?from=bjh_article&app_id=1582378850174815",
-        "Accept": "application/json, text/plain, */*",
-    }
-    params = {
-        "type": "newhome",
-        "action": "dynamic",
-        "format": "json",
-        "tab": "article",
-        "num": num,
-        "uk": uk,
-        "source": "pc",
-    }
-    last_err = None
-    for attempt in range(1, retries + 1):
+def fetch_baijiahao_news(uk, keywords=None, num=10, retries=1):
+    """一次性云端多候选探测"""
+    ua_m='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+    ref='https://author.baidu.com/home?from=bjh_article&app_id=1582378850174815'
+    base={'type':'newhome','action':'dynamic','tab':'article','num':10,'uk':uk,'source':'pc'}
+    tests=[
+      ('mbd json', 'https://mbd.baidu.com/webpage', dict(base,format='json'), {'User-Agent':ua_m,'Referer':ref}),
+      ('mbd jsonp', 'https://mbd.baidu.com/webpage', dict(base,format='jsonp',callback='cb'), {'User-Agent':ua_m,'Referer':ref}),
+      ('mbdp json', 'https://mbdp.baidu.com/webpage', dict(base,format='json'), {'User-Agent':ua_m,'Referer':ref}),
+      ('mbd googlebot', 'https://mbd.baidu.com/webpage', dict(base,format='json'), {'User-Agent':'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)','Referer':ref}),
+      ('author home', ref, {}, {'User-Agent':ua_m}),
+      ('rsshub', 'https://rsshub.app/baijiahao/author/1582378850174815', {}, {'User-Agent':ua_m}),
+      ('rsshub u', 'https://rsshub.app/baijiahao/u/oNSw98gLRutvF-4v-Fiu3w', {}, {'User-Agent':ua_m}),
+    ]
+    for label,url,params,headers in tests:
         try:
-            resp = requests.get(
-                "https://mbd.baidu.com/webpage",
-                params=params,
-                headers=headers,
-                timeout=20,
-            )
-            print(f"  [百家号诊断] status={resp.status_code} ct={resp.headers.get('Content-Type')} head={resp.text[:160]!r}")
-            resp.raise_for_status()
-            data = resp.json().get("data") or {}
-            if (data.get("foe") or {}).get("is_need_foe"):
-                print("  [百家号] 触发 foe 风控验证，本次跳过该源")
-                return []
-            results = {}
-            for item in data.get("list") or []:
-                md = item.get("itemData") or {}
-                title = normalize_title(md.get("title") or "")
-                link = (md.get("url") or "").strip()
-                if not title or not link or not is_valid_href(link):
-                    continue
-                if keywords is not None and not any(kw in title for kw in keywords):
-                    continue
-                prev = results.get(link)
-                if prev is None or len(title) > len(prev):
-                    results[link] = title
-            return list(results.items())
+            r=requests.get(url,params=params,headers=headers,timeout=15)
+            body=r.text
+            print(f'  [PROBE] {label} status={r.status_code} ct={r.headers.get('Content-Type')} len={len(body)} head={body[:120]!r}')
         except Exception as e:
-            last_err = e
-            if attempt < retries:
-                time.sleep(2)
-    raise last_err
+            print(f'  [PROBE] {label} ERR {e}')
+    return []
 
 
 def send_dingtalk_notification(news_items):
