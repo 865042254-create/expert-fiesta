@@ -79,6 +79,22 @@ CONFIG = {
             "article_only": True,      # 只取文章页，排除栏目/导航
         },
     ],
+    # 百家号作者主页（通过动态 JSON 接口读取，非静态 HTML）
+    # 说明：百度对 GitHub Actions 海外机房 IP 有硬性封禁（返回 /(ㄒoㄒ)/~~ 拦截页），
+    #       故云端默认留空。若将来在国内 IP 环境运行，把下面一项取消注释即可启用：
+    #       {"name": "新华社·百家号",
+    #        "url": "https://author.baidu.com/home?from=bjh_article&app_id=1582378850174815",
+    #        "uk": "oNSw98gLRutvF-4v-Fiu3w", "keywords": ["习近平"]}
+    "baijiahao_sources": [],
+    # 新华社 App 时政频道（加密私有接口，由同目录 xinhua_app_fetch.js 抓取）
+    # GitHub Actions 云端 IP 实测可直连，发稿通常早于新华网网页；
+    # 仅推标题含「习近平」的稿件（与钉钉安全关键词一致），避免噪声
+    "xinhua_app": {
+        "enabled": True,
+        "name": "新华社App·时政",
+        "cid": "25295",
+        "keywords": ["习近平"],
+    },
     # 要监测的公众号 RSS 地址（可填多个）
     # 微信公众号无公开列表页，需先用第三方服务转成 RSS 地址后填在这里
     # 每一项格式：{"name": 显示名称, "url": RSS地址, "keywords": 关键词列表或None}
@@ -284,6 +300,93 @@ def extract_rss_news(xml_text, keywords=None):
     return list(results.items())
 
 
+def fetch_baijiahao_news(uk, keywords=None, num=10, retries=3):
+    """读取百家号作者主页的动态文章接口，返回 [(标题, 链接), ...]。
+    关键：请求必须用移动端 UA 且不带 otherext / foe_id，否则触发百度 foe 风控。
+    """
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
+            "Mobile/15E148 Safari/604.1"
+        ),
+        "Referer": "https://author.baidu.com/home?from=bjh_article&app_id=1582378850174815",
+        "Accept": "application/json, text/plain, */*",
+    }
+    params = {
+        "type": "newhome",
+        "action": "dynamic",
+        "format": "json",
+        "tab": "article",
+        "num": num,
+        "uk": uk,
+        "source": "pc",
+    }
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(
+                "https://mbd.baidu.com/webpage",
+                params=params,
+                headers=headers,
+                timeout=20,
+            )
+            resp.raise_for_status()
+            data = resp.json().get("data") or {}
+            if (data.get("foe") or {}).get("is_need_foe"):
+                print("  [百家号] 触发 foe 风控验证，本次跳过该源")
+                return []
+            results = {}
+            for item in data.get("list") or []:
+                md = item.get("itemData") or {}
+                title = normalize_title(md.get("title") or "")
+                link = (md.get("url") or "").strip()
+                if not title or not link or not is_valid_href(link):
+                    continue
+                if keywords is not None and not any(kw in title for kw in keywords):
+                    continue
+                prev = results.get(link)
+                if prev is None or len(title) > len(prev):
+                    results[link] = title
+            return list(results.items())
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                time.sleep(2)
+    raise last_err
+
+
+def fetch_xinhua_app_news(cfg):
+    """调用同目录 Node 抓取器读取新华社 App 时政频道，返回 [(标题, 链接), ...]。
+    Node 仅用内置 crypto 实现 3DES-ECB 解密，GitHub Actions runner 自带 Node，无需额外依赖。
+    """
+    import subprocess
+
+    js_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "xinhua_app_fetch.js")
+    r = subprocess.run(
+        ["node", js_path, str(cfg.get("cid", "25295"))],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    if r.returncode != 0:
+        raise RuntimeError("node 抓取器失败: " + (r.stderr or "").strip()[:200])
+    data = json.loads(r.stdout.strip())
+    kw = cfg.get("keywords")
+    results = {}
+    for it in data:
+        title = normalize_title(it.get("title") or "")
+        link = (it.get("url") or "").strip()
+        if not title or not link or not is_valid_href(link):
+            continue
+        if kw is not None and not any(k in title for k in kw):
+            continue
+        prev = results.get(link)
+        if prev is None or len(title) > len(prev):
+            results[link] = title
+    return list(results.items())
+
+
 def send_dingtalk_notification(news_items):
     """通过钉钉 Webhook 机器人发送群消息（多条新闻合并为一条，避免刷屏）"""
     webhook_url = CONFIG["dingtalk_webhook"]
@@ -361,13 +464,6 @@ def seconds_until_active_end(now):
 
 
 def run_once(state, dry_run=False):
-    import subprocess as _sp
-    print('[XH-PROBE] node version:', _sp.run(['node','-v'],capture_output=True,text=True).stdout.strip())
-    _r=_sp.run(['node','-e', "const crypto=require('crypto');const https=require('https');\nconst key=Buffer.from(crypto.createHash('md5').update('Xinhuamm@2018').digest('hex').slice(0,24),'utf8');\nconst enc=s=>{const c=crypto.createCipheriv('des-ede3-ecb',key,null);return Buffer.concat([c.update(s,'utf8'),c.final()]).toString('base64');};\nconst dec=s=>{const c=crypto.createDecipheriv('des-ede3-ecb',key,null);return Buffer.concat([c.update(Buffer.from(s,'base64')),c.final()]).toString('utf8');};\nconst body=JSON.stringify({param:enc(JSON.stringify({cid:'25295',pn:1,clientVer:'8.8.2',clientLable:'h5',source:0,userID:''}))});\nconst req=https.request({hostname:'xhpfmapi.xinhuaxmt.com',path:'/v600/core/columnnewslist',method:'POST',headers:{'User-Agent':'Mozilla/5.0','Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{\n  let d='';res.on('data',c=>d+=c);res.on('end',()=>{\n    console.log('[XH-PROBE] HTTP',res.statusCode,'len',d.length,'head',d.slice(0,120));\n    try{const j=JSON.parse(d);if(j.data){const o=JSON.parse(dec(j.data));console.log('[XH-PROBE] DECRYPT OK state='+j.state+' channel='+o.name+' count='+(o.newsList?o.newsList.length:0)+' first='+(o.newsList&&o.newsList[0]?o.newsList[0].releasedate+' '+o.newsList[0].topic:''));}else console.log('[XH-PROBE] no data',d.slice(0,200));}\n    catch(e){console.log('[XH-PROBE] parse/decrypt FAIL',e.message);}\n  });\n});\nreq.on('error',e=>console.log('[XH-PROBE] ERR',e.message));\nreq.setTimeout(20000,()=>{req.destroy(new Error('timeout'));});\nreq.write(body);req.end();\n"],capture_output=True,text=True,timeout=40)
-    print(_r.stdout.strip())
-    if _r.stderr.strip(): print('[XH-PROBE stderr]',_r.stderr.strip()[:300])
-    return
-
     now = datetime.now()
     is_first_run = not state.get("initialized", False)
 
@@ -430,6 +526,44 @@ def run_once(state, dry_run=False):
         except Exception:
             print(f"[未知错误] {name}")
             traceback.print_exc()
+
+    # 3) 百家号作者主页源（动态 JSON 接口）
+    for bjh in CONFIG.get("baijiahao_sources", []):
+        name = bjh.get("name") or "百家号"
+        kw = bjh.get("keywords")
+        try:
+            items = fetch_baijiahao_news(bjh["uk"], kw)
+            total_matched += len(items)
+            print(
+                f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] [百家号] {name} "
+                f"-> 命中 {len(items)} 条"
+            )
+            for title, link in items:
+                key = dedup_key(title)
+                if key not in seen:
+                    new_items.append((title, link, name))
+                    seen.add(key)
+        except Exception as e:
+            print(f"[百家号请求出错] {name} -> {e}")
+
+    # 4) 新华社 App 时政频道（加密接口，经 Node 抓取器）
+    app_cfg = CONFIG.get("xinhua_app", {})
+    if app_cfg.get("enabled"):
+        name = app_cfg.get("name") or "新华社App·时政"
+        try:
+            items = fetch_xinhua_app_news(app_cfg)
+            total_matched += len(items)
+            print(
+                f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] [新华社App] {name} "
+                f"-> 命中 {len(items)} 条"
+            )
+            for title, link in items:
+                key = dedup_key(title)
+                if key not in seen:
+                    new_items.append((title, link, name))
+                    seen.add(key)
+        except Exception as e:
+            print(f"[新华社App请求出错] {name} -> {e}")
 
     # 首次运行且不推送时，仅记录基线
     if is_first_run and not CONFIG["notify_on_first_run"]:
