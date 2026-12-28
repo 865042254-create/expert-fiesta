@@ -79,6 +79,13 @@ CONFIG = {
             "article_only": True,      # 只取文章页，排除栏目/导航
         },
     ],
+    # 百家号作者主页（通过动态 JSON 接口读取，非静态 HTML）
+    # 说明：百度对 GitHub Actions 海外机房 IP 有硬性封禁（返回 /(ㄒoㄒ)/~~ 拦截页），
+    #       故云端默认留空。若将来在国内 IP 环境运行，把下面一项取消注释即可启用：
+    #       {"name": "新华社·百家号",
+    #        "url": "https://author.baidu.com/home?from=bjh_article&app_id=1582378850174815",
+    #        "uk": "oNSw98gLRutvF-4v-Fiu3w", "keywords": ["习近平"]}
+    "baijiahao_sources": [],
     # 要监测的公众号 RSS 地址（可填多个）
     # 微信公众号无公开列表页，需先用第三方服务转成 RSS 地址后填在这里
     # 每一项格式：{"name": 显示名称, "url": RSS地址, "keywords": 关键词列表或None}
@@ -284,29 +291,60 @@ def extract_rss_news(xml_text, keywords=None):
     return list(results.items())
 
 
-def fetch_baijiahao_news(uk, keywords=None, num=10, retries=1):
-    """一次性云端多候选探测"""
-    ua_m = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-    ref = "https://author.baidu.com/home?from=bjh_article&app_id=1582378850174815"
-    base = {"type": "newhome", "action": "dynamic", "tab": "article", "num": 10, "uk": uk, "source": "pc"}
-    tests = [
-        ("mbd_json", "https://mbd.baidu.com/webpage", dict(base, format="json"), {"User-Agent": ua_m, "Referer": ref}),
-        ("mbd_jsonp", "https://mbd.baidu.com/webpage", dict(base, format="jsonp", callback="cb"), {"User-Agent": ua_m, "Referer": ref}),
-        ("mbdp_json", "https://mbdp.baidu.com/webpage", dict(base, format="json"), {"User-Agent": ua_m, "Referer": ref}),
-        ("mbd_googlebot", "https://mbd.baidu.com/webpage", dict(base, format="json"), {"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Referer": ref}),
-        ("author_home", ref, {}, {"User-Agent": ua_m}),
-        ("rsshub_author", "https://rsshub.app/baijiahao/author/1582378850174815", {}, {"User-Agent": ua_m}),
-        ("rsshub_u", "https://rsshub.app/baijiahao/u/oNSw98gLRutvF-4v-Fiu3w", {}, {"User-Agent": ua_m}),
-    ]
-    for label, url, params, headers in tests:
+def fetch_baijiahao_news(uk, keywords=None, num=10, retries=3):
+    """读取百家号作者主页的动态文章接口，返回 [(标题, 链接), ...]。
+    关键：请求必须用移动端 UA 且不带 otherext / foe_id，否则触发百度 foe 风控。
+    """
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
+            "Mobile/15E148 Safari/604.1"
+        ),
+        "Referer": "https://author.baidu.com/home?from=bjh_article&app_id=1582378850174815",
+        "Accept": "application/json, text/plain, */*",
+    }
+    params = {
+        "type": "newhome",
+        "action": "dynamic",
+        "format": "json",
+        "tab": "article",
+        "num": num,
+        "uk": uk,
+        "source": "pc",
+    }
+    last_err = None
+    for attempt in range(1, retries + 1):
         try:
-            r = requests.get(url, params=params, headers=headers, timeout=15)
-            body = r.text
-            ct = r.headers.get("Content-Type", "")
-            print("  [PROBE] {} status={} ct={} len={} head={}".format(label, r.status_code, ct, len(body), repr(body[:110])))
+            resp = requests.get(
+                "https://mbd.baidu.com/webpage",
+                params=params,
+                headers=headers,
+                timeout=20,
+            )
+            resp.raise_for_status()
+            data = resp.json().get("data") or {}
+            if (data.get("foe") or {}).get("is_need_foe"):
+                print("  [百家号] 触发 foe 风控验证，本次跳过该源")
+                return []
+            results = {}
+            for item in data.get("list") or []:
+                md = item.get("itemData") or {}
+                title = normalize_title(md.get("title") or "")
+                link = (md.get("url") or "").strip()
+                if not title or not link or not is_valid_href(link):
+                    continue
+                if keywords is not None and not any(kw in title for kw in keywords):
+                    continue
+                prev = results.get(link)
+                if prev is None or len(title) > len(prev):
+                    results[link] = title
+            return list(results.items())
         except Exception as e:
-            print("  [PROBE] {} ERR {}".format(label, e))
-    return []
+            last_err = e
+            if attempt < retries:
+                time.sleep(2)
+    raise last_err
 
 
 def send_dingtalk_notification(news_items):
@@ -449,7 +487,24 @@ def run_once(state, dry_run=False):
             print(f"[未知错误] {name}")
             traceback.print_exc()
 
-    fetch_baijiahao_news("oNSw98gLRutvF-4v-Fiu3w")
+    # 3) 百家号作者主页源（动态 JSON 接口）
+    for bjh in CONFIG.get("baijiahao_sources", []):
+        name = bjh.get("name") or "百家号"
+        kw = bjh.get("keywords")
+        try:
+            items = fetch_baijiahao_news(bjh["uk"], kw)
+            total_matched += len(items)
+            print(
+                f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] [百家号] {name} "
+                f"-> 命中 {len(items)} 条"
+            )
+            for title, link in items:
+                key = dedup_key(title)
+                if key not in seen:
+                    new_items.append((title, link, name))
+                    seen.add(key)
+        except Exception as e:
+            print(f"[百家号请求出错] {name} -> {e}")
 
     # 首次运行且不推送时，仅记录基线
     if is_first_run and not CONFIG["notify_on_first_run"]:
