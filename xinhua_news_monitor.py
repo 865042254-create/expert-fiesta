@@ -326,6 +326,7 @@ def fetch_baijiahao_news(uk, keywords=None, num=10, retries=3):
                 headers=headers,
                 timeout=20,
             )
+            print(f"  [百家号诊断] status={resp.status_code} ct={resp.headers.get('Content-Type')} head={resp.text[:160]!r}")
             resp.raise_for_status()
             data = resp.json().get("data") or {}
             if (data.get("foe") or {}).get("is_need_foe"):
